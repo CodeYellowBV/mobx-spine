@@ -8,7 +8,7 @@ A frontend package built upon [MobX](https://mobx.js.org/) to add models and col
 By default it comes with a "communication layer" for [Django Binder](https://github.com/CodeYellowBV/django-binder), which is Code Yellow's Python backend framework. It is easy to add support for another backend.
 
 ```shell
-yarn add mobx-spine lodash mobx moment
+pnpm add mobx-spine lodash mobx moment luxon
 npm install mobx-spine lodash mobx moment
 ```
 
