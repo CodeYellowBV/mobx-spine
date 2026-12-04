@@ -9,7 +9,7 @@ By default it comes with a "communication layer" for [Django Binder](https://git
 
 ```shell
 pnpm add mobx-spine lodash mobx moment luxon
-npm install mobx-spine lodash mobx moment
+npm install mobx-spine lodash mobx moment luxon
 ```
 
 **Work In Progress.**

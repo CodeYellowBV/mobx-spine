@@ -2076,6 +2076,12 @@ var BinderApi = function () {
                 }
             }
 
+            // axios >= 0.28 turns FormData into JSON when the Content-Type is JSON, which
+            // loses the files. In the browser, axios lets the browser set the boundary.
+            if (axiosOptions.data instanceof FormData && headers['Content-Type'] === 'application/json') {
+                headers['Content-Type'] = 'multipart/form-data';
+            }
+
             var xhr = this.axios(axiosOptions);
 
             // We fork the promise tree as we want to have the error traverse to the listeners
