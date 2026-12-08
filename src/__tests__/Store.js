@@ -1,3 +1,4 @@
+import axios from 'axios';
 import mockAxios from './fixtures/mockAxios';
 import { Model, Store, BinderApi } from '../';
 import {
@@ -741,80 +742,264 @@ describe('requests', () => {
         });
     });
 
-    test('fetch cancelPreviousFetch should update pendingRequestCount', async () => {
-        const animalStore = new AnimalStore();
-
-        mock.onAny().reply(config => {
-            return new Promise((resolve, reject) => {
-                if (config.signal.aborted) {
-                    setTimeout(() => {
-                        // reject after 1 second
-                        reject({ __CANCEL__: true })
-                    }, 1000)
-                }
-                setTimeout(() => {
-                    resolve([200, animalsDataIdOne])
-                }, 100)
-            })
+    // Like axios' own adapters: reply after `ms`, or reject as soon as the request is aborted.
+    function replyAfter(ms, data) {
+        return config => new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve([200, data]), ms);
+            config.signal.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(new axios.CanceledError());
+            });
         });
-        const p1 = animalStore.fetch()
-        const p2 = animalStore.fetch({ cancelPreviousFetch: true, params: { id: 1 } })
+    }
 
-        // we ignore previous request, so number of pending = 1
+    test('fetch superseded by cancelPreviousFetch resolves with null', async () => {
+        const animalStore = new AnimalStore();
+        mock.onAny().reply(config => config.params.id === 1
+            ? replyAfter(50, animalsDataIdOne)(config)
+            : replyAfter(10, animalsData)(config)
+        );
+
+        const p1 = animalStore.fetch();
+        const p2 = animalStore.fetch({ cancelPreviousFetch: true, data: { id: 1 } });
+        expect(animalStore.__pendingRequestCount).toBe(2);
+        expect(animalStore.isLoading).toBe(true);
+
+        expect(await p1).toBe(null);
+        // p2 is still pending
         expect(animalStore.__pendingRequestCount).toBe(1);
         expect(animalStore.isLoading).toBe(true);
         expect(animalStore.models.length).toBe(0);
 
-        // p2 is first to resolve, should mark store as "done"
-        await p2
-        expect(animalStore.__pendingRequestCount).toBe(0);
-        expect(animalStore.isLoading).toBe(false);
-        expect(animalStore.models.length).toBe(1);
-
-        // p1 is cancelled, should not change stuff
-        await p1
+        await p2;
         expect(animalStore.__pendingRequestCount).toBe(0);
         expect(animalStore.isLoading).toBe(false);
         expect(animalStore.models.length).toBe(1);
     });
 
-    test('fetch cancelPreviousFetch when received in order, but canceled', async () => {
+    test('fetch cancelPreviousFetch ignores a late response of the superseded fetch', async () => {
         const animalStore = new AnimalStore();
+        // An adapter that ignores the abort signal and still answers the old request first.
+        mock.onAny().reply(config => new Promise(resolve => {
+            setTimeout(
+                () => resolve([200, config.params.id === 1 ? animalsDataIdOne : animalsData]),
+                config.params.id === 1 ? 50 : 10,
+            );
+        }));
 
-        mock.onAny().reply(config => {
-            return new Promise((resolve, reject) => {
-                if (config.signal.aborted) {
-                    setTimeout(() => {
-                        // reject after 100 ms
-                        reject({ __CANCEL__: true })
-                    }, 100)
-                }
-                setTimeout(() => {
-                    // resolve other request later
-                    resolve([200, animalsDataIdOne])
-                }, 1000)
-            })
-        });
-        const p1 = animalStore.fetch()
-        const p2 = animalStore.fetch({ cancelPreviousFetch: true, params: { id: 1 } })
+        const p1 = animalStore.fetch();
+        const p2 = animalStore.fetch({ cancelPreviousFetch: true, data: { id: 1 } });
+        expect(animalStore.__pendingRequestCount).toBe(2);
 
-        // we ignore previous request, so number of pending = 1
+        expect(await p1).toBe(null);
         expect(animalStore.__pendingRequestCount).toBe(1);
         expect(animalStore.isLoading).toBe(true);
         expect(animalStore.models.length).toBe(0);
 
-        // p1 is first to resolve, should be cancelled
-        await p1
-        expect(animalStore.__pendingRequestCount).toBe(1);
-        expect(animalStore.isLoading).toBe(true);
-        expect(animalStore.models.length).toBe(0);
-
-        // p2 is resolved, data should udpate
-        await p2
+        await p2;
         expect(animalStore.__pendingRequestCount).toBe(0);
         expect(animalStore.isLoading).toBe(false);
         expect(animalStore.models.length).toBe(1);
     });
+
+    test('fetch cancelPreviousFetch keeps other pending requests counted', async () => {
+        const animalStore = new AnimalStore();
+        mock.onAny().reply(replyAfter(10, animalsDataIdOne));
+
+        // e.g. a custom save that the app wraps itself
+        let finishSave;
+        const save = animalStore.wrapPendingRequestCount(new Promise(resolve => { finishSave = resolve; }));
+        const p1 = animalStore.fetch();
+        const p2 = animalStore.fetch({ cancelPreviousFetch: true });
+        expect(animalStore.__pendingRequestCount).toBe(3);
+
+        expect(await p1).toBe(null);
+        expect(animalStore.__pendingRequestCount).toBe(2);
+        await p2;
+        // the save is still pending
+        expect(animalStore.__pendingRequestCount).toBe(1);
+        expect(animalStore.isLoading).toBe(true);
+
+        finishSave();
+        await save;
+        expect(animalStore.__pendingRequestCount).toBe(0);
+        expect(animalStore.isLoading).toBe(false);
+    });
+
+    test('fetch cancelled by the app\'s own cancelToken rejects and stops loading', async () => {
+        const animalStore = new AnimalStore();
+        const source = axios.CancelToken.source();
+
+        mock.onAny().reply(() => new Promise(resolve => {
+            setTimeout(() => resolve([200, animalsDataIdOne]), 50);
+        }));
+        const p = animalStore.fetch({ cancelToken: source.token });
+        expect(animalStore.isLoading).toBe(true);
+        source.cancel();
+
+        const error = await p.then(() => null, e => e);
+        expect(axios.isCancel(error)).toBe(true);
+        expect(animalStore.__pendingRequestCount).toBe(0);
+        expect(animalStore.isLoading).toBe(false);
+        expect(animalStore.models.length).toBe(0);
+    });
+
+    test('fetch cancelled by the app\'s own cancelToken while another fetch is pending', async () => {
+        const animalStore = new AnimalStore();
+        const source = axios.CancelToken.source();
+
+        mock.onAny().reply(() => new Promise(resolve => {
+            setTimeout(() => resolve([200, animalsDataIdOne]), 50);
+        }));
+        const p1 = animalStore.fetch({ cancelToken: source.token });
+        const p2 = animalStore.fetch();
+        source.cancel();
+
+        const error = await p1.then(() => null, e => e);
+        expect(axios.isCancel(error)).toBe(true);
+        expect(animalStore.__pendingRequestCount).toBe(1);
+        await p2;
+        expect(animalStore.__pendingRequestCount).toBe(0);
+        expect(animalStore.isLoading).toBe(false);
+    });
+});
+
+describe('pending request count', () => {
+    let mock;
+    beforeEach(() => {
+        mock = mockAxios();
+    });
+    afterEach(() => {
+        mock.restore();
+    });
+
+    // Small seeded PRNG, so a failing scenario can be reproduced from its seed.
+    function prng(seed) {
+        return () => {
+            seed = (seed + 0x6D2B79F5) | 0;
+            let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
+    const tick = () => new Promise(resolve => setTimeout(resolve, 1));
+
+    /**
+     * Start a random mix of requests on `target` and check after every tick (when no
+     * promise callbacks are running) that the pending count equals the number of
+     * requests that haven't settled yet, and that each request ends the right way:
+     * - superseded by a later cancelPreviousFetch: resolves with null
+     * - cancelled by the app's own cancelToken before it settled: rejects with a cancel
+     * - answered with 500: rejects with that error
+     * - otherwise: resolves
+     */
+    async function checkScenario(seed, { target, fetchData, honorsAbort }) {
+        const random = prng(seed);
+        const delay = () => Math.floor(random() * 15);
+        mock.onAny().reply(config => new Promise((resolve, reject) => {
+            const timer = setTimeout(
+                () => resolve(config.params._status === 500 ? [500, {}] : [200, fetchData]),
+                config.params._delay,
+            );
+            if (honorsAbort) {
+                // Like axios' own adapters: settle as soon as the request is cancelled.
+                const cancel = reason => {
+                    clearTimeout(timer);
+                    reject(reason);
+                };
+                config.signal.addEventListener('abort', () => cancel(new axios.CanceledError()));
+                if (config.cancelToken) {
+                    config.cancelToken.promise.then(cancel);
+                }
+            }
+        }));
+
+        const requests = [];
+        const unsettled = () => requests.filter(r => !r.settled).length;
+        const track = (request, promise) => {
+            requests.push(request);
+            promise.then(
+                res => Object.assign(request, { settled: true, result: res }),
+                err => Object.assign(request, { settled: true, error: err || new Error('rejected') }),
+            );
+        };
+
+        for (let i = 0; i < 12; i++) {
+            const kind = Math.floor(random() * 5);
+            if (kind === 4) {
+                // A request the app wraps itself, e.g. a custom save.
+                const ms = delay();
+                track({ kind: 'wrapped' }, target.wrapPendingRequestCount(
+                    new Promise(resolve => setTimeout(() => resolve('wrapped'), ms))
+                ));
+            } else {
+                const request = { kind: ['plain', 'cancelPrevious', 'appCancel', 'error'][kind] };
+                const options = { data: { _delay: delay(), _status: kind === 3 ? 500 : 200 } };
+                if (request.kind === 'cancelPrevious') {
+                    options.cancelPreviousFetch = true;
+                    requests
+                        .filter(r => !r.settled && r.isFetch)
+                        .forEach(r => { r.superseded = true; });
+                }
+                if (request.kind === 'appCancel') {
+                    const source = axios.CancelToken.source();
+                    options.cancelToken = source.token;
+                    setTimeout(() => {
+                        request.cancelledWhilePending = !request.settled;
+                        source.cancel();
+                    }, delay());
+                }
+                request.isFetch = true;
+                track(request, target.fetch(options));
+            }
+            expect(target.__pendingRequestCount).toBe(unsettled());
+
+            for (let j = Math.floor(random() * 4); j > 0; j--) {
+                await tick();
+                expect(target.__pendingRequestCount).toBe(unsettled());
+            }
+        }
+        while (unsettled() > 0) {
+            await tick();
+            expect(target.__pendingRequestCount).toBe(unsettled());
+        }
+        expect(target.__pendingRequestCount).toBe(0);
+        expect(target.isLoading).toBe(false);
+
+        for (const r of requests) {
+            const where = `seed ${seed}, ${r.kind} request #${requests.indexOf(r)}`;
+            if (r.superseded) {
+                expect([where, r.error, r.result]).toEqual([where, undefined, null]);
+            } else if (r.cancelledWhilePending) {
+                // Without cancel handling in the adapter, axios still rejects once the response is in.
+                expect([where, axios.isCancel(r.error)]).toEqual([where, true]);
+            } else if (r.kind === 'error') {
+                expect([where, r.error && r.error.response && r.error.response.status]).toEqual([where, 500]);
+            } else {
+                expect([where, r.error]).toEqual([where, undefined]);
+                expect([where, r.result === null]).toEqual([where, false]);
+            }
+        }
+    }
+
+    const seeds = Array.from({ length: 25 }, (_, i) => i + 1);
+
+    test.each(seeds)('store, adapter that handles aborts, seed %i', seed =>
+        checkScenario(seed, { target: new AnimalStore(), fetchData: animalsData, honorsAbort: true })
+    );
+
+    test.each(seeds)('store, adapter that ignores aborts, seed %i', seed =>
+        checkScenario(seed, { target: new AnimalStore(), fetchData: animalsData, honorsAbort: false })
+    );
+
+    test.each(seeds)('model, adapter that handles aborts, seed %i', seed =>
+        checkScenario(seed, { target: new Animal({ id: 2 }), fetchData: { data: { id: 2, name: 'Rova' } }, honorsAbort: true })
+    );
+
+    test.each(seeds)('model, adapter that ignores aborts, seed %i', seed =>
+        checkScenario(seed, { target: new Animal({ id: 2 }), fetchData: { data: { id: 2, name: 'Rova' } }, honorsAbort: false })
+    );
 });
 
 describe('Pagination', () => {

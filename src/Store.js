@@ -271,9 +271,9 @@ export default class Store {
         if (options.cancelPreviousFetch) {
             this.abortController.abort();
             this.abortController = new AbortController();
-            this.__pendingRequestCount = 0;
         }
-        options.abortSignal = this.abortController.signal;
+        const signal = this.abortController.signal;
+        options.abortSignal = signal;
 
         const data = this.buildFetchData(options);
         const promise = this.wrapPendingRequestCount(
@@ -290,13 +290,14 @@ export default class Store {
                 return res.response;
             }))
             .catch(e => {
-                if (Axios.isCancel(e)) {
-                    // correct __pendingRequestCount
-                    this.__pendingRequestCount++
+                // Only a request superseded by `cancelPreviousFetch` is stale. Other
+                // cancels (e.g. the app's own cancelToken) reject as before.
+                // The aborted request still settles, so wrapPendingRequestCount
+                // takes it off the pending count by itself.
+                if (Axios.isCancel(e) && signal.aborted) {
                     return null;
-                } else {
-                    throw e;
                 }
+                throw e;
             })
         );
 

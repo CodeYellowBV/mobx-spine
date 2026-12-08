@@ -185,6 +185,9 @@ animal.fetch(); // request cancelled
 animal.fetch({cancelPreviousFetch: true});
 ```
 
+The promise of a fetch cancelled this way resolves with `null` instead of the response, so check for it
+when you use the result. A request cancelled in any other way (e.g. with your own `cancelToken`) still rejects.
+
 #### Backend request: save
 
 Saving data can be done by calling `save`. Lets look at creating a new model and saving that in the database:
@@ -531,3 +534,6 @@ You can also cancel the previous request by passing `{ cancelPreviousFetch: true
 animalStore.fetch(); // request cancelled
 animalStore.fetch({ cancelPreviousFetch: true });
 ```
+
+The promise of a fetch cancelled this way resolves with `null` instead of the response, so check for it
+when you use the result. A request cancelled in any other way (e.g. with your own `cancelToken`) still rejects.

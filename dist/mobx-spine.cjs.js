@@ -486,9 +486,9 @@ var Store = (_class = (_temp = _class2 = function () {
             if (options.cancelPreviousFetch) {
                 this.abortController.abort();
                 this.abortController = new AbortController();
-                this.__pendingRequestCount = 0;
             }
-            options.abortSignal = this.abortController.signal;
+            var signal = this.abortController.signal;
+            options.abortSignal = signal;
 
             var data = this.buildFetchData(options);
             var promise = this.wrapPendingRequestCount(this.__getApi().fetchStore({
@@ -501,13 +501,14 @@ var Store = (_class = (_temp = _class2 = function () {
 
                 return res.response;
             })).catch(function (e) {
-                if (Axios.isCancel(e)) {
-                    // correct __pendingRequestCount
-                    _this5.__pendingRequestCount++;
+                // Only a request superseded by `cancelPreviousFetch` is stale. Other
+                // cancels (e.g. the app's own cancelToken) reject as before.
+                // The aborted request still settles, so wrapPendingRequestCount
+                // takes it off the pending count by itself.
+                if (Axios.isCancel(e) && signal.aborted) {
                     return null;
-                } else {
-                    throw e;
                 }
+                throw e;
             }));
 
             return promise;
@@ -1810,7 +1811,8 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                 this.abortController.abort();
                 this.abortController = new AbortController();
             }
-            options.abortSignal = this.abortController.signal;
+            var signal = this.abortController.signal;
+            options.abortSignal = signal;
             var data = this.buildFetchData(options);
             var promise = this.wrapPendingRequestCount(this.__getApi().fetchModel({
                 url: options.url || this.url,
@@ -1819,11 +1821,12 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
             }).then(mobx.action(function (res) {
                 _this17.fromBackend(res);
             })).catch(function (e) {
-                if (Axios.isCancel(e)) {
+                // Only a request superseded by `cancelPreviousFetch` is stale. Other
+                // cancels (e.g. the app's own cancelToken) reject as before.
+                if (Axios.isCancel(e) && signal.aborted) {
                     return null;
-                } else {
-                    throw e;
                 }
+                throw e;
             }));
 
             return promise;
