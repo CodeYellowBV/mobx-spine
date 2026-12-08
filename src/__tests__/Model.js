@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { toJS, observable } from 'mobx';
 import mockAxios from './fixtures/mockAxios';
 import _ from 'lodash';
@@ -1227,6 +1228,22 @@ describe('requests', () => {
             })
         ]);
     })
+
+    test('fetch cancelled by the app\'s own cancelToken rejects', async () => {
+        const animal = new Animal({ id: 2 });
+        const source = axios.CancelToken.source();
+
+        mock.onAny().reply(() => new Promise(resolve => {
+            setTimeout(() => resolve([200, { data: { id: 2, name: 'Madagascar' } }]), 50);
+        }));
+        const p = animal.fetch({ cancelToken: source.token });
+        source.cancel();
+
+        const error = await p.then(() => null, e => e);
+        expect(axios.isCancel(error)).toBe(true);
+        expect(animal.isLoading).toBe(false);
+        expect(animal.name).toBe('');
+    });
 
     test('save new with basic properties', () => {
         const animal = new Animal({ name: 'Doggo' });

@@ -938,7 +938,8 @@ export default class Model {
             this.abortController.abort()
             this.abortController = new AbortController();
         }
-        options.abortSignal = this.abortController.signal;
+        const signal = this.abortController.signal;
+        options.abortSignal = signal;
         const data = this.buildFetchData(options);
         const promise = this.wrapPendingRequestCount(
             this.__getApi()
@@ -951,11 +952,12 @@ export default class Model {
                 this.fromBackend(res);
             }))
             .catch(e => {
-                if (Axios.isCancel(e)) {
+                // Only a request superseded by `cancelPreviousFetch` is stale. Other
+                // cancels (e.g. the app's own cancelToken) reject as before.
+                if (Axios.isCancel(e) && signal.aborted) {
                     return null;
-                } else {
-                    throw e;
                 }
+                throw e;
             })
         );
 

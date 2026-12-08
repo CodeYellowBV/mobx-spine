@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `store.fetch()` and `model.fetch()` only resolve with `null` for requests superseded by `cancelPreviousFetch`. Since 0.30.0 any cancelled request resolved with `null`, and for a store, a request cancelled by the app's own `cancelToken` left `isLoading` stuck on `true`. Other cancelled requests reject again, as in 0.29.
+- `store.fetch({ cancelPreviousFetch: true })` no longer resets the store's pending request count, which made `isLoading` wrong for good when the store had other pending requests (e.g. a save wrapped in `wrapPendingRequestCount`).
+
 ## [0.30.0] - 2026-12-04
 
 First release with a changelog. The sections for older versions were added
@@ -18,6 +25,7 @@ afterwards, based on the git history and the old GitHub releases.
 ### Changed
 
 - [T54667] Update axios from 0.27.2 to 0.35.0.
+  Axios 0.28 and newer serialize query params differently: an object in `params` is sent as `key[sub]=value` instead of JSON, and a moment through `toString()` instead of its ISO string. Binder's own params (filters, `with`, `order_by`, `limit`) are not affected. If your app puts objects or moments in query params, serialize them yourself, e.g. `JSON.stringify(value)` or `date.toISOString()`.
 - [T54667] Declare luxon as a peer dependency (`^1.28.1 || ^2.5.2 || ^3.2.1`). Projects that don't have luxon installed yet need to add it.
 - [T54667] Switch development from yarn to pnpm and run CI on Node 18, 22 and 24.
 
