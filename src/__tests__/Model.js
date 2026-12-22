@@ -3,6 +3,7 @@ import { toJS, observable } from 'mobx';
 import mockAxios from './fixtures/mockAxios';
 import _ from 'lodash';
 import { Model, BinderApi } from '../';
+import { compareObjectsIgnoringNegativeIds } from './helpers/helpers';
 import {
     Animal,
     AnimalStore,
@@ -148,12 +149,22 @@ test('isNew should be true for new model', () => {
     const animal = new Animal();
 
     expect(animal.isNew).toBe(true);
+    expect(animal.automaticallyDeriveIsNew()).toBe(true);
+});
+
+test('isNew should be true for a model with negative id', () => {
+    const animal = new Animal();
+    animal.id = animal.getInternalId();
+
+    expect(animal.isNew).toBe(true);
+    expect(animal.automaticallyDeriveIsNew()).toBe(true);
 });
 
 test('isNew should be false for existing model', () => {
     const animal = new Animal({ id: 2 });
 
     expect(animal.isNew).toBe(false);
+    expect(animal.automaticallyDeriveIsNew()).toBe(false);
 });
 
 test('Initialize two-level relation', () => {
@@ -1636,7 +1647,11 @@ describe('requests', () => {
     test('hasUserChanges should clear changes in current fields after save', () => {
         const animal = new Animal({ id: 1 });
 
+        expect(animal.hasUserChanges).toBe(false);
+        expect(animal.hasChangedFieldLocally('name')).toBe(false);
         animal.setInput('name', 'Felix');
+        expect(animal.hasUserChanges).toBe(true);
+        expect(animal.hasChangedFieldLocally('name')).toBe(true);
 
         mock.onAny().replyOnce(() => {
             // Server returns another name, shouldn't be seen as a change.
@@ -1645,7 +1660,12 @@ describe('requests', () => {
 
         return animal.save().then(() => {
             expect(animal.hasUserChanges).toBe(false);
+            expect(animal.hasChangedFieldLocally('name')).toBe(false);
             expect(animal.name).toBe('Garfield');
+
+            animal.setInput('name', 'Felix');
+            expect(animal.hasUserChanges).toBe(true);
+            expect(animal.hasChangedFieldLocally('name')).toBe(true);
         });
     });
 
@@ -1963,6 +1983,482 @@ describe('changes', () => {
         animal.pastOwners.at(0).setInput('name', 'Henk');
 
         expect(animal.hasUserChanges).toBe(true);
+    });
+});
+
+test('copy (with changes)', () => {
+    const customer = new Customer(null, {
+        relations: ['oldTowns.bestCook.workPlaces'],
+    });
+
+    customer.fromBackend({
+        data: customersWithTownCookRestaurant.data,
+        repos: customersWithTownCookRestaurant.with,
+        relMapping: customersWithTownCookRestaurant.with_mapping,
+    });
+
+
+    customer.oldTowns.models[0].bestCook.workPlaces.models[0].setInput('name', 'Italian');
+
+    const customerCopyWithChanges = new Customer();
+    customerCopyWithChanges.copy(customer)
+
+    // Clone with changes should give the same toBackend result as the cloned object
+    expect(customerCopyWithChanges.toBackendAll({ onlyChanges: true })).toEqual(customer.toBackendAll({ onlyChanges: true }))
+});
+
+test('copy (with changes without instantiating model)', () => {
+    const customer = new Customer(null, {
+        relations: ['oldTowns.bestCook.workPlaces'],
+    });
+
+    customer.fromBackend({
+        data: customersWithTownCookRestaurant.data,
+        repos: customersWithTownCookRestaurant.with,
+        relMapping: customersWithTownCookRestaurant.with_mapping,
+    });
+
+
+    customer.oldTowns.models[0].bestCook.workPlaces.models[0].setInput('name', 'Italian');
+
+    const customerCopyWithChanges = customer.copy({ copyChanges: true })
+
+    // Clone with changes should give the same toBackend result as the cloned object
+    expect(customerCopyWithChanges.toBackendAll({ onlyChanges: true })).toEqual(customer.toBackendAll({ onlyChanges: true }))
+});
+
+test('copy (without instantiating model)', () => {
+    const customer = new Customer(null, {
+        relations: ['oldTowns.bestCook.workPlaces'],
+    });
+
+    customer.fromBackend({
+        data: customersWithTownCookRestaurant.data,
+        repos: customersWithTownCookRestaurant.with,
+        relMapping: customersWithTownCookRestaurant.with_mapping,
+    });
+
+
+    customer.oldTowns.models[0].bestCook.workPlaces.models[0].setInput('name', 'Italian');
+
+    const customerCopyWithChanges = customer.copy()
+
+    // Clone with changes should give the same toBackend result as the cloned object
+    expect(customerCopyWithChanges.toBackendAll({ onlyChanges: true })).toEqual(customer.toBackendAll({ onlyChanges: true }))
+});
+
+test('copy (without changes)', () => {
+    const customer = new Customer(null, {
+        relations: ['oldTowns.bestCook.workPlaces'],
+    });
+
+    customer.fromBackend({
+        data: customersWithTownCookRestaurant.data,
+        repos: customersWithTownCookRestaurant.with,
+        relMapping: customersWithTownCookRestaurant.with_mapping,
+    });
+
+    customer.oldTowns.models[0].bestCook.workPlaces.models[0].setInput('name', 'Italian');
+
+    const customerCopyNoChanges = new Customer();
+    customerCopyNoChanges.copy(customer, { copyChanges: true })
+
+
+    // Clone without changes should give the same toBackend result as the cloned object when only changes is false
+    expect(customerCopyNoChanges.toBackendAll({ onlyChanges: false })).toEqual(customer.toBackendAll({ onlyChanges: false }))
+});
+
+test('copy with store relation', () => {
+    const animal = new Animal({}, { relations: ['pastOwners'] });
+
+    animal.pastOwners.parse([
+        { name: 'Bar' },
+        { name: 'Foo' },
+        { id: 10, name: 'R' },
+    ]);
+
+    [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+
+        let serialized = copiedAnimal.toBackendAll({ nestedRelations: { pastOwners: {} } });
+        let expected = animal.toBackendAll({ nestedRelations: { pastOwners: {} } });
+        compareObjectsIgnoringNegativeIds(serialized, expected, expect)
+
+        const animalAlternativeCopy = new Animal();
+        animalAlternativeCopy.copy(animal);
+
+        serialized = copiedAnimal.toBackendAll({ nestedRelations: { pastOwners: {} } });
+        expected = animal.toBackendAll({ nestedRelations: { pastOwners: {} } });
+        compareObjectsIgnoringNegativeIds(serialized, expected, expect)
+    });
+});
+
+test('de-duplicate relations should not work after copy', () => {
+    const animal = new Animal({}, { relations: ['pastOwners.town'] });
+
+    animal.pastOwners.parse([{ name: 'Bar' }, { name: 'Foo' }]);
+
+    // This is something you should never do, so maybe this is a bad test?
+    const animalBar = animal.pastOwners.at(0);
+    animal.pastOwners.models[1] = animalBar;
+
+    // This isn't the real test, just a check.
+    expect(animalBar.cid).toBe(animal.pastOwners.at(1).cid);
+
+    [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+
+        let serialized = copiedAnimal.toBackendAll({
+            nestedRelations: { pastOwners: { town: {} } },
+        });
+        let expected = animal.toBackendAll({
+            nestedRelations: { pastOwners: { town: {} } },
+        });
+        // We should not copy cid's therefore it should not equal expected
+        compareObjectsIgnoringNegativeIds(serialized, expected, expect, false)
+    });
+});
+
+test('copy with deep nested relation', () => {
+    // It's very important to test what happens when the same relation ('location') is used twice + is nested.
+    const animal = new Animal(
+        {},
+        { relations: ['kind.location', 'kind.breed.location'] }
+    );
+
+    animal.kind.parse({
+        name: 'Aap',
+        location: { name: 'Apenheul' },
+        breed: { name: 'MyBreed', location: { name: 'Amerika' } },
+    });
+
+    [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+
+        const expected = animal.toBackendAll({
+            nestedRelations: { kind: { location: {}, breed: { location: {} } } },
+        });
+        const serialized = copiedAnimal.toBackendAll({
+            nestedRelations: { kind: { location: {}, breed: { location: {} } } },
+        });
+        compareObjectsIgnoringNegativeIds(serialized, expected, expect)
+    });
+});
+
+test('copy with nested store relation', () => {
+    // It's very important to test what happens when the same relation ('location') is used twice + is nested.
+    const animal = new Animal({}, { relations: ['pastOwners.town'] });
+
+    animal.pastOwners.parse([
+        {
+            name: 'Henk',
+            town: {
+                name: 'Eindhoven',
+            },
+        },
+        {
+            name: 'Krol',
+            town: {
+                name: 'Breda',
+            },
+        },
+    ]);
+
+    [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+
+
+        const expected = animal.toBackendAll({
+            nestedRelations: { pastOwners: { town: {} } },
+        });
+        const serialized = copiedAnimal.toBackendAll({
+            nestedRelations: { pastOwners: { town: {} } },
+        });
+        compareObjectsIgnoringNegativeIds(serialized, expected, expect)
+    });
+});
+
+test('toBackendAll with `backendResourceName` property model', () => {
+    const animal = new AnimalResourceName(
+        {},
+        { relations: ['blaat', 'owners', 'pastOwners'] }
+    );
+
+    animal.parse({
+        id: 1,
+        blaat: {
+            id: 2,
+        },
+        owners: [
+            {
+                id: 3,
+            },
+        ],
+        pastOwners: [
+            {
+                id: 4,
+            },
+        ],
+    });
+
+    const copiedAnimal = animal.copy();
+    const expected = animal.toBackendAll({
+        nestedRelations: { blaat: {}, owners: {}, pastOwners: {} },
+    });
+    const serialized = copiedAnimal.toBackendAll({
+        nestedRelations: { blaat: {}, owners: {}, pastOwners: {} },
+    });
+    compareObjectsIgnoringNegativeIds(serialized, expected, expect)
+
+});
+
+describe('copy with changes', () => {
+    test('toBackend of copy should detect changes', () => {
+        const animal = new Animal(
+            { id: 1, name: 'Lino', kind: { id: 2 } },
+            { relations: ['kind'] }
+        );
+
+        const output = animal.toBackend({ onlyChanges: true });
+        expect(output).toEqual({ id: 1 });
+
+        animal.setInput('name', 'Lion');
+
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+
+            expect(toJS(copiedAnimal.__changes)).toEqual(['name']);
+            const output2 = copiedAnimal.toBackend({ onlyChanges: true });
+            // `kind: 2` should not appear in here.
+            expect(output2).toEqual({
+                id: 1,
+                name: 'Lion',
+            });
+        });
+    });
+
+    test('toBackend should detect changes - but not twice', () => {
+        const animal = new Animal({ id: 1 });
+
+        animal.setInput('name', 'Lino');
+        animal.setInput('name', 'Lion');
+
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+            expect(toJS(copiedAnimal.__changes)).toEqual(['name']);
+            const output = copiedAnimal.toBackend({ onlyChanges: true });
+            expect(output).toEqual({
+                id: 1,
+                name: 'Lion',
+            });
+        })
+    });
+
+    test('toBackendAll should detect changes', () => {
+        const animal = new Animal(
+            {
+                id: 1,
+                name: 'Lino',
+                kind: {
+                    id: 2,
+                    owner: { id: 4 },
+                },
+                pastOwners: [{ id: 5, name: 'Henk' }, { id: 6, name: 'Piet' }],
+            },
+            { relations: ['kind.breed', 'owner', 'pastOwners'] }
+        );
+
+        animal.pastOwners.at(1).setInput('name', 'Jan');
+        animal.kind.breed.setInput('name', 'Cat');
+
+        const output = animal.toBackendAll({
+            // The `owner` relation is just here to verify that it is not included
+            nestedRelations: { kind: { breed: {} }, pastOwners: {} },
+            onlyChanges: true,
+        });
+        expect(output).toEqual({
+            data: [{ id: 1, }],
+            relations: {
+                kind: [
+                    {
+                        id: 2,
+                        breed: -3,
+                    },
+                ],
+                breed: [
+                    {
+                        id: -3,
+                        name: 'Cat',
+                    },
+                ],
+                past_owners: [
+                    {
+                        id: 6,
+                        name: 'Jan',
+                    }
+                ],
+            },
+        });
+    });
+
+    test('toBackendAll should detect added models', () => {
+        const animal = new Animal(
+            {
+                id: 1,
+                name: 'Lino',
+                kind: {
+                    id: 2,
+                    owner: { id: 4 },
+                },
+                pastOwners: [{ id: 5, name: 'Henk' }],
+            },
+            { relations: ['kind.breed', 'owner', 'pastOwners'] }
+        );
+
+        animal.pastOwners.add({ id: 6 });
+
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+
+            const output = copiedAnimal.toBackendAll({
+                // The `kind` and `breed` relations are just here to verify that they are not included
+                nestedRelations: { kind: { breed: {} }, pastOwners: {} },
+                onlyChanges: true,
+            });
+            expect(output).toEqual({
+                data: [{ id: 1, past_owners: [5, 6] }],
+                relations: {},
+            });
+        });
+    });
+
+
+    test('toBackendAll should detect removed models', () => {
+        const animal = new Animal(
+            {
+                id: 1,
+                name: 'Lino',
+                kind: {
+                    id: 2,
+                    owner: { id: 4 },
+                },
+                pastOwners: [{ id: 5, name: 'Henk' }, { id: 6, name: 'Piet' }],
+            },
+            { relations: ['kind.breed', 'owner', 'pastOwners'] }
+        );
+
+        animal.pastOwners.removeById(6);
+
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+
+            const output = copiedAnimal.toBackendAll({
+                // The `kind` and `breed` relations are just here to verify that they are not included
+                nestedRelations: { kind: { breed: {} }, pastOwners: {} },
+                onlyChanges: true,
+            });
+            expect(output).toEqual({
+                data: [{ id: 1, past_owners: [5] }],
+                relations: {},
+            });
+        });
+    });
+
+
+    test('toBackendAll without onlyChanges should serialize all relations', () => {
+        const animal = new Animal(
+            {
+                id: 1,
+                name: 'Lino',
+                kind: {
+                    id: 2,
+                    breed: { name: 'Cat' },
+                    owner: { id: 4 },
+                },
+                pastOwners: [{ id: 5, name: 'Henk' }],
+            },
+            { relations: ['kind.breed', 'owner', 'pastOwners'] }
+        );
+
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal, index) => {
+            const output = copiedAnimal.toBackendAll({
+                nestedRelations: { kind: { breed: {} }, pastOwners: {} },
+                onlyChanges: false,
+            });
+            expect(output).toEqual({
+                data: [{
+                    id: 1,
+                    name: 'Lino',
+                    kind: 2,
+                    owner: null,
+                    past_owners: [5]
+                }],
+                relations: {
+                    kind: [
+                        {
+                            id: 2,
+                            // We don't care that our other copy gets a different id, as long as they are not the same
+                            breed: index === 0 ? -8 : -13,
+                            name: '',
+                        },
+                    ],
+                    breed: [
+                        {
+                            id: index === 0 ? -8 : -13,
+                            name: 'Cat',
+                        },
+                    ],
+                    past_owners: [{
+                        id: 5,
+                        name: 'Henk'
+                    }],
+                },
+            });
+        });
+    });
+
+    test('hasUserChanges should detect changes in current fields', () => {
+        const animal = new Animal({ id: 1 });
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+            expect(copiedAnimal.hasUserChanges).toBe(false);
+        });
+
+        animal.setInput('name', 'Lino');
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+            expect(copiedAnimal.hasUserChanges).toBe(true);
+        });
+    });
+
+    test('hasUserChanges should detect changes in model relations', () => {
+        const animal = new Animal({ id: 1 }, { relations: ['kind.breed'] });
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+            expect(copiedAnimal.hasUserChanges).toBe(false);
+        });
+
+        animal.kind.breed.setInput('name', 'Katachtige');
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+            expect(copiedAnimal.hasUserChanges).toBe(true);
+        });
+    });
+
+    test('hasUserChanges should detect changes in store relations', () => {
+        const animal = new Animal(
+            { id: 1, pastOwners: [{ id: 1 }] },
+            { relations: ['pastOwners'] }
+        );
+
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+            expect(copiedAnimal.hasUserChanges).toBe(false);
+        });
+
+        animal.pastOwners.at(0).setInput('name', 'Henk');
+
+        // Should work for both copy methods
+        [animal.copy(), new Animal().copy(animal)].forEach((copiedAnimal) => {
+            expect(copiedAnimal.hasUserChanges).toBe(true);
+        });
     });
 });
 
