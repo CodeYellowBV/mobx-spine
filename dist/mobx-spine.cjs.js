@@ -838,7 +838,7 @@ var Relation = function () {
     return Relation;
 }();
 
-var _class$1, _descriptor$1, _descriptor2$1, _descriptor3$1, _descriptor4$1, _descriptor5$1, _descriptor6, _descriptor7, _class2$1, _temp$1;
+var _class$1, _descriptor$1, _descriptor2$1, _descriptor3$1, _descriptor4$1, _descriptor5$1, _descriptor6, _descriptor7, _descriptor8, _class2$1, _temp$1;
 
 function _initDefineProp$1(target, property, descriptor, context) {
     if (!descriptor) return;
@@ -916,6 +916,9 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
         // Holds fields (attrs+relations) that have been changed via setInput()
 
 
+        // Tracks the remote/backend value of each field, which can be used for more accurate change tracking than __changes
+
+
         // File state
 
     }, {
@@ -941,13 +944,42 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
         value: function getNegativeId() {
             return -parseInt(this.cid.replace('m', ''));
         }
+
+        /**
+         * Get InternalId returns the id of a model or a negative id if the id is not set
+         * @returns {*}    - the id of a model or a negative id if the id is not set
+         */
+
     }, {
         key: 'getInternalId',
         value: function getInternalId() {
-            if (this.isNew) {
+            if (!this[this.constructor.primaryKey]) {
                 return this.getNegativeId();
             }
             return this[this.constructor.primaryKey];
+        }
+
+        /**
+         * The get url returns the url for a model., it appends the id if there is one. If the model is new it should not
+         * append an id.
+         *
+         * @returns {string}    - the url for a model
+         */
+
+    }, {
+        key: 'overrideIsNew',
+
+
+        /**
+         * Since property getters cannot be overridden, this method is needed to 'override' the `isNew` property getter.
+         */
+        value: function overrideIsNew() {
+            return !this[this.constructor.primaryKey] || this[this.constructor.primaryKey] < 0;
+        }
+    }, {
+        key: 'automaticallyDeriveIsNew',
+        value: function automaticallyDeriveIsNew() {
+            return !this.__remoteValues[this.constructor.primaryKey];
         }
     }, {
         key: 'casts',
@@ -979,12 +1011,12 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
         key: 'url',
         get: function get() {
             var id = this[this.constructor.primaryKey];
-            return '' + lodash.result(this, 'urlRoot') + (id ? id + '/' : '');
+            return '' + lodash.result(this, 'urlRoot') + (!this.isNew ? id + '/' : '');
         }
     }, {
         key: 'isNew',
         get: function get() {
-            return !this[this.constructor.primaryKey];
+            return this.overrideIsNew();
         }
     }, {
         key: 'isLoading',
@@ -1023,11 +1055,13 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
 
         _initDefineProp$1(this, '__changes', _descriptor4$1, this);
 
-        _initDefineProp$1(this, '__fileChanges', _descriptor5$1, this);
+        _initDefineProp$1(this, '__remoteValues', _descriptor5$1, this);
 
-        _initDefineProp$1(this, '__fileDeletions', _descriptor6, this);
+        _initDefineProp$1(this, '__fileChanges', _descriptor6, this);
 
-        _initDefineProp$1(this, '__fileExists', _descriptor7, this);
+        _initDefineProp$1(this, '__fileDeletions', _descriptor7, this);
+
+        _initDefineProp$1(this, '__fileExists', _descriptor8, this);
 
         this.__relations = {};
 
@@ -1079,7 +1113,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
             activeRelations.forEach(function (aRel) {
                 // If aRel is null, this relation is already defined by another aRel
                 // IE.: town.restaurants.chef && town
-                if (aRel === null) {
+                if (aRel === null || !!_this3[aRel]) {
                     return;
                 }
                 var relNames = aRel.match(RE_SPLIT_FIRST_RELATION);
@@ -1097,7 +1131,10 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                     _this3.__activeCurrentRelations.push(currentRel);
                 }
             });
-            mobx.extendObservable(this, lodash.mapValues(relModels, function (otherRelNames, relName) {
+            // extendObservable where we omit the fields that are already created from other relations
+            mobx.extendObservable(this, lodash.mapValues(lodash.omit(relModels, Object.keys(relModels).filter(function (rel) {
+                return !!_this3[rel];
+            })), function (otherRelNames, relName) {
                 var RelModel = relations[relName];
                 invariant(RelModel, 'Specified relation "' + relName + '" does not exist on model.');
                 var options = { relations: otherRelNames };
@@ -1108,8 +1145,132 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
             }));
         }
 
+        /**
+         * Makes this model a copy of the specified model
+         * or returns a copy of the current model when no model to copy is given
+         * It also clones the changes that were in the specified model.
+         * Cloning the changes requires recursion over all related models that have changes or are related to a model with changes.
+         * Cloning
+         *
+         * @param source {Model}    - The model that should be copied
+         * @param options {{}}      - Options, {copyChanges - only copy the changed attributes, requires recursion over all related objects with changes}
+         */
+
+    }, {
+        key: 'copy',
+        value: function copy() {
+            var source = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : undefined;
+            var options = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : { copyChanges: true };
+
+            var copiedModel = void 0;
+            // If our source is not a model it is 'probably' the options
+            if (source !== undefined && !(source instanceof Model)) {
+                options = source;
+                source = undefined;
+            }
+
+            // Make sure that we have the correct model
+            if (source === undefined) {
+                source = this;
+                copiedModel = new source.constructor({ relations: source.__activeRelations });
+            } else if (this.constructor !== source.constructor) {
+                copiedModel = new source.constructor({ relations: source.__activeRelations });
+            } else {
+                copiedModel = this;
+            }
+
+            var copyChanges = options.copyChanges;
+
+            // Maintain the relations after copy
+            // this.__activeRelations = source.__activeRelations;
+
+            copiedModel.__parseRelations(source.__activeRelations);
+            // Copy all fields and values from the specified model
+            copiedModel.parse(source.toJS());
+
+            // Set only the changed attributes
+            if (copyChanges) {
+                copiedModel.__copyChanges(source);
+            }
+
+            return copiedModel;
+        }
+
+        /**
+         * Goes over model and all related models to set the changed values and notify the store
+         *
+         * @param source - the model to copy
+         * @param store  - the store of the current model, to setChanged if there are changes
+         * @private
+         */
+
+    }, {
+        key: '__copyChanges',
+        value: function __copyChanges(source, store) {
+            var _this4 = this;
+
+            // Maintain the relations after copy
+            this.__parseRelations(source.__activeRelations);
+
+            // Copy all changed fields and notify the store that there are changes
+            if (source.__changes.length > 0) {
+                if (store) {
+                    store.__setChanged = true;
+                } else if (this.__store) {
+                    this.__store.__setChanged = true;
+                }
+
+                source.__changes.forEach(function (changedAttribute) {
+                    _this4.setInput(changedAttribute, source[changedAttribute]);
+                });
+            }
+            // Undefined safety
+            if (source.__activeCurrentRelations.length > 0) {
+                // Set the changes for all related models with changes
+                source.__activeCurrentRelations.forEach(function (relation) {
+                    if (relation && source[relation]) {
+                        if (_this4[relation]) {
+                            if (source[relation].hasUserChanges) {
+                                if (source[relation].models) {
+                                    // If related item is a store
+                                    if (source[relation].models.length === _this4[relation].models.length) {
+                                        // run only if the store shares the same amount of items
+                                        // Check if the store has some changes
+                                        _this4[relation].__setChanged = source[relation].__setChanged;
+                                        // Set the changes for all related models with changes
+                                        source[relation].models.forEach(function (relatedModel, index) {
+                                            _this4[relation].models[index].__copyChanges(relatedModel, _this4[relation]);
+                                        });
+                                    }
+                                } else {
+                                    // Set the changes for the related model
+                                    _this4[relation].__copyChanges(source[relation], undefined);
+                                }
+                            }
+                        } else {
+                            // Related object not in relations of the model we are copying
+                            console.warn('Found related object ' + source.constructor.backendResourceName + ' with relation ' + relation + ',\n                        which is not defined in the relations of the model you are copying. Skipping ' + relation + '.');
+                        }
+                    }
+                });
+            }
+        }
+
         // Many backends use snake_case for attribute names, so we convert to snake_case by default.
 
+    }, {
+        key: 'hasChangedFieldLocally',
+        value: function hasChangedFieldLocally(fieldName) {
+            var comparator = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : function (a, b) {
+                return a === b;
+            };
+
+            if (fieldName in this.__remoteValues) {
+                return !comparator(this[fieldName], this.__remoteValues[fieldName]);
+            } else {
+                return !comparator(this[fieldName], this.__originalAttributes[fieldName]);
+            }
+        }
     }, {
         key: 'clearUserFieldChanges',
         value: function clearUserFieldChanges() {
@@ -1131,7 +1292,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'toBackend',
         value: function toBackend() {
-            var _this4 = this;
+            var _this5 = this;
 
             var _ref = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
 
@@ -1146,25 +1307,25 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
             var output = {};
             // By default we'll include all fields (attributes+relations), but sometimes you might want to specify the fields to be included.
             var fieldFilter = function fieldFilter(field) {
-                if (!_this4.fieldFilter(field)) {
+                if (!_this5.fieldFilter(field)) {
                     return false;
                 }
                 if (options.fields) {
                     return options.fields.includes(field);
                 }
-                if (!_this4.isNew && options.onlyChanges) {
+                if (!_this5.isNew && options.onlyChanges) {
                     var forceFields = options.forceFields || [];
-                    return forceFields.includes(field) || _this4.__changes.includes(field) || _this4[field] instanceof Store && _this4[field].hasSetChanges ||
+                    return forceFields.includes(field) || _this5.__changes.includes(field) || _this5[field] instanceof Store && _this5[field].hasSetChanges ||
                     // isNew is always true for relations that haven't been saved.
                     // If no property has been tweaked, its id serializes as null.
                     // So, we need to skip saving the id if new and no changes.
-                    _this4[field] instanceof Model && _this4[field].isNew && _this4[field].hasUserChanges;
+                    _this5[field] instanceof Model && _this5[field].isNew && _this5[field].hasUserChanges;
                 }
                 return true;
             };
             this.__attributes.filter(fieldFilter).forEach(function (attr) {
                 if (!attr.startsWith('_')) {
-                    output[_this4.constructor.toBackendAttrKey(attr)] = _this4.__toJSAttr(attr, _this4[attr]);
+                    output[_this5.constructor.toBackendAttrKey(attr)] = _this5.__toJSAttr(attr, _this5[attr]);
                 }
             });
 
@@ -1173,8 +1334,8 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
 
             // Add active relations as id.
             this.__activeCurrentRelations.filter(fieldFilter).forEach(function (currentRel) {
-                var rel = _this4[currentRel];
-                var relBackendName = _this4.constructor.toBackendAttrKey(currentRel);
+                var rel = _this5[currentRel];
+                var relBackendName = _this5.constructor.toBackendAttrKey(currentRel);
                 if (rel instanceof Model) {
                     output[relBackendName] = rel[rel.constructor.primaryKey];
                 }
@@ -1189,7 +1350,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'toBackendAll',
         value: function toBackendAll() {
-            var _this5 = this;
+            var _this6 = this;
 
             var options = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
 
@@ -1207,8 +1368,8 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
             var relations = {};
 
             this.__activeCurrentRelations.forEach(function (currentRel) {
-                var rel = _this5[currentRel];
-                var relBackendName = _this5.constructor.toBackendAttrKey(currentRel);
+                var rel = _this6[currentRel];
+                var relBackendName = _this6.constructor.toBackendAttrKey(currentRel);
                 var subRelations = nestedRelations[currentRel];
 
                 if (subRelations !== undefined) {
@@ -1254,15 +1415,15 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'toJS',
         value: function toJS() {
-            var _this6 = this;
+            var _this7 = this;
 
             var output = {};
             this.__attributes.forEach(function (attr) {
-                output[attr] = _this6.__toJSAttr(attr, _this6[attr]);
+                output[attr] = _this7.__toJSAttr(attr, _this7[attr]);
             });
 
             this.__activeCurrentRelations.forEach(function (currentRel) {
-                var model = _this6[currentRel];
+                var model = _this7[currentRel];
                 if (model) {
                     output[currentRel] = model.toJS();
                 }
@@ -1325,7 +1486,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: '__scopeBackendResponse',
         value: function __scopeBackendResponse(_ref3) {
-            var _this7 = this;
+            var _this8 = this;
 
             var data = _ref3.data,
                 targetRelName = _ref3.targetRelName,
@@ -1347,18 +1508,18 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                 var repository = repos[repoName];
                 // For backwards compatibility, reverseMapping is optional (for now)
                 var reverseRelName = reverseMapping ? reverseMapping[backendRelName] : null;
-                var relName = _this7.constructor.fromBackendAttrKey(backendRelName);
+                var relName = _this8.constructor.fromBackendAttrKey(backendRelName);
 
                 if (targetRelName === relName) {
-                    var relKey = data[_this7.constructor.toBackendAttrKey(relName)];
+                    var relKey = data[_this8.constructor.toBackendAttrKey(relName)];
                     if (relKey !== undefined) {
                         relevant = true;
-                        scopedData = _this7.__parseRepositoryToData(relKey, repository);
+                        scopedData = _this8.__parseRepositoryToData(relKey, repository);
                     } else if (repository && reverseRelName) {
-                        var pk = data[_this7.constructor.primaryKey];
+                        var pk = data[_this8.constructor.primaryKey];
                         relevant = true;
-                        scopedData = _this7.__parseReverseRepositoryToData(reverseRelName, pk, repository);
-                        if (_this7.relations(relName).prototype instanceof Model) {
+                        scopedData = _this8.__parseReverseRepositoryToData(reverseRelName, pk, repository);
+                        if (_this8.relations(relName).prototype instanceof Model) {
                             if (scopedData.length === 0) {
                                 scopedData = null;
                             } else if (scopedData.length === 1) {
@@ -1398,7 +1559,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'fromBackend',
         value: function fromBackend(_ref4) {
-            var _this8 = this;
+            var _this9 = this;
 
             var data = _ref4.data,
                 repos = _ref4.repos,
@@ -1411,8 +1572,8 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
             // So when we have a model with a `town.restaurants.chef` relation,
             // we call fromBackend on the `town` relation.
             lodash.each(this.__activeCurrentRelations, function (relName) {
-                var rel = _this8[relName];
-                var resScoped = _this8.__scopeBackendResponse({
+                var rel = _this9[relName];
+                var resScoped = _this9.__scopeBackendResponse({
                     data: data,
                     targetRelName: relName,
                     repos: repos,
@@ -1454,22 +1615,24 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'parse',
         value: function parse(data) {
-            var _this9 = this;
+            var _this10 = this;
 
             invariant(lodash.isPlainObject(data), 'Parameter supplied to `parse()` is not an object, got: ' + JSON.stringify(data));
 
+            this.__remoteValues = {};
             lodash.forIn(data, function (value, key) {
-                var attr = _this9.constructor.fromBackendAttrKey(key);
-                if (_this9.__attributes.includes(attr)) {
-                    _this9[attr] = _this9.__parseAttr(attr, value);
-                } else if (_this9.__activeCurrentRelations.includes(attr)) {
+                var attr = _this10.constructor.fromBackendAttrKey(key);
+                if (_this10.__attributes.includes(attr)) {
+                    _this10[attr] = _this10.__parseAttr(attr, value);
+                    _this10.__remoteValues[attr] = _this10[attr];
+                } else if (_this10.__activeCurrentRelations.includes(attr)) {
                     // In Binder, a relation property is an `int` or `[int]`, referring to its ID.
                     // However, it can also be an object if there are nested relations (non flattened).
                     if (lodash.isPlainObject(value) || Array.isArray(value) && value.every(lodash.isPlainObject)) {
-                        _this9[attr].parse(value);
+                        _this10[attr].parse(value);
                     } else if (value === null) {
                         // The relation is cleared.
-                        _this9[attr].clear();
+                        _this10[attr].clear();
                     }
                 }
             });
@@ -1489,7 +1652,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'saveFile',
         value: function saveFile(name) {
-            var _this10 = this;
+            var _this11 = this;
 
             var snakeName = camelToSnake(name);
 
@@ -1500,16 +1663,16 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                 data.append(name, file, file.name);
 
                 return this.api.post('' + this.url + snakeName + '/', data, { headers: { 'Content-Type': 'multipart/form-data' } }).then(mobx.action(function (res) {
-                    _this10.__fileExists[name] = true;
-                    delete _this10.__fileChanges[name];
-                    _this10.saveFromBackend(res);
+                    _this11.__fileExists[name] = true;
+                    delete _this11.__fileChanges[name];
+                    _this11.saveFromBackend(res);
                 }));
             } else if (this.__fileDeletions[name]) {
                 if (this.__fileExists[name]) {
                     return this.api.delete('' + this.url + snakeName + '/').then(mobx.action(function () {
-                        _this10.__fileExists[name] = false;
-                        delete _this10.__fileDeletions[name];
-                        _this10.saveFromBackend({ data: defineProperty({}, snakeName, null) });
+                        _this11.__fileExists[name] = false;
+                        delete _this11.__fileDeletions[name];
+                        _this11.saveFromBackend({ data: defineProperty({}, snakeName, null) });
                     }));
                 } else {
                     delete this.__fileDeletions[name];
@@ -1613,7 +1776,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: '_save',
         value: function _save() {
-            var _this11 = this;
+            var _this12 = this;
 
             var options = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
 
@@ -1629,17 +1792,17 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                 isNew: this.isNew,
                 requestOptions: lodash.omit(options, 'url', 'data', 'mapData')
             }).then(mobx.action(function (res) {
-                _this11.saveFromBackend(_extends({}, res, {
-                    data: lodash.omit(res.data, _this11.fileFields().map(camelToSnake))
+                _this12.saveFromBackend(_extends({}, res, {
+                    data: lodash.omit(res.data, _this12.fileFields().map(camelToSnake))
                 }));
-                _this11.clearUserFieldChanges();
-                return _this11.saveFiles().then(function () {
-                    _this11.clearUserFileChanges();
+                _this12.clearUserFieldChanges();
+                return _this12.saveFiles().then(function () {
+                    _this12.clearUserFileChanges();
                     return Promise.resolve(res);
                 });
             })).catch(mobx.action(function (err) {
                 if (err.valErrors) {
-                    _this11.parseValidationErrors(err.valErrors);
+                    _this12.parseValidationErrors(err.valErrors);
                 }
                 throw err;
             })));
@@ -1647,7 +1810,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: '_saveAll',
         value: function _saveAll() {
-            var _this12 = this;
+            var _this13 = this;
 
             var options = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
 
@@ -1663,10 +1826,10 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                 }),
                 requestOptions: lodash.omit(options, 'relations', 'data', 'mapData')
             }).then(mobx.action(function (res) {
-                _this12.saveFromBackend(res);
-                _this12.clearUserFieldChanges();
+                _this13.saveFromBackend(res);
+                _this13.clearUserFieldChanges();
 
-                forNestedRelations(_this12, relationsToNestedKeys(options.relations || []), function (relation) {
+                forNestedRelations(_this13, relationsToNestedKeys(options.relations || []), function (relation) {
                     if (relation instanceof Model) {
                         relation.clearUserFieldChanges();
                     } else {
@@ -1674,10 +1837,10 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                     }
                 });
 
-                return _this12.saveAllFiles(relationsToNestedKeys(options.relations || [])).then(function () {
-                    _this12.clearUserFileChanges();
+                return _this13.saveAllFiles(relationsToNestedKeys(options.relations || [])).then(function () {
+                    _this13.clearUserFileChanges();
 
-                    forNestedRelations(_this12, relationsToNestedKeys(options.relations || []), function (relation) {
+                    forNestedRelations(_this13, relationsToNestedKeys(options.relations || []), function (relation) {
                         if (relation instanceof Model) {
                             relation.clearUserFileChanges();
                         }
@@ -1687,7 +1850,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                 });
             })).catch(mobx.action(function (err) {
                 if (err.valErrors) {
-                    _this12.parseValidationErrors(err.valErrors);
+                    _this13.parseValidationErrors(err.valErrors);
                 }
                 throw err;
             })));
@@ -1699,19 +1862,19 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: '__parseNewIds',
         value: function __parseNewIds(idMaps) {
-            var _this13 = this;
+            var _this14 = this;
 
             var bName = this.constructor.backendResourceName;
             if (bName && idMaps[bName]) {
                 var idMap = idMaps[bName].find(function (ids) {
-                    return ids[0] === _this13.getInternalId();
+                    return ids[0] === _this14.getInternalId();
                 });
                 if (idMap) {
                     this[this.constructor.primaryKey] = idMap[1];
                 }
             }
             lodash.each(this.__activeCurrentRelations, function (relName) {
-                var rel = _this13[relName];
+                var rel = _this14[relName];
                 rel.__parseNewIds(idMaps);
             });
         }
@@ -1723,7 +1886,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'parseValidationErrors',
         value: function parseValidationErrors(valErrors) {
-            var _this14 = this;
+            var _this15 = this;
 
             var bname = this.constructor.backendResourceName;
 
@@ -1736,24 +1899,24 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                         return snakeToCamel(key);
                     });
                     var formattedErrors = lodash.mapValues(camelCasedErrors, function (valError) {
-                        return valError.map(_this14.validationErrorFormatter);
+                        return valError.map(_this15.validationErrorFormatter);
                     });
                     this.__backendValidationErrors = formattedErrors;
                 }
             }
 
             this.__activeCurrentRelations.forEach(function (currentRel) {
-                _this14[currentRel].parseValidationErrors(valErrors);
+                _this15[currentRel].parseValidationErrors(valErrors);
             });
         }
     }, {
         key: 'clearValidationErrors',
         value: function clearValidationErrors() {
-            var _this15 = this;
+            var _this16 = this;
 
             this.__backendValidationErrors = {};
             this.__activeCurrentRelations.forEach(function (currentRel) {
-                _this15[currentRel].clearValidationErrors();
+                _this16[currentRel].clearValidationErrors();
             });
         }
 
@@ -1771,12 +1934,12 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'delete',
         value: function _delete() {
-            var _this16 = this;
+            var _this17 = this;
 
             var options = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
 
             var removeFromStore = function removeFromStore() {
-                return _this16.__store ? _this16.__store.remove(_this16) : null;
+                return _this17.__store ? _this17.__store.remove(_this17) : null;
             };
             if (options.immediate || this.isNew) {
                 removeFromStore();
@@ -1802,7 +1965,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'fetch',
         value: function fetch() {
-            var _this17 = this;
+            var _this18 = this;
 
             var options = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
 
@@ -1819,7 +1982,7 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
                 data: data,
                 requestOptions: lodash.omit(options, ['data', 'url'])
             }).then(mobx.action(function (res) {
-                _this17.fromBackend(res);
+                _this18.fromBackend(res);
             })).catch(function (e) {
                 // Only a request superseded by `cancelPreviousFetch` is stale. Other
                 // cancels (e.g. the app's own cancelToken) reject as before.
@@ -1834,14 +1997,14 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'clear',
         value: function clear() {
-            var _this18 = this;
+            var _this19 = this;
 
             lodash.forIn(this.__originalAttributes, function (value, key) {
-                _this18[key] = value;
+                _this19[key] = value;
             });
 
             this.__activeCurrentRelations.forEach(function (currentRel) {
-                _this18[currentRel].clear();
+                _this19[currentRel].clear();
             });
         }
 
@@ -1862,13 +2025,13 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     }, {
         key: 'hasUserChanges',
         get: function get() {
-            var _this19 = this;
+            var _this20 = this;
 
             if (this.__changes.length > 0) {
                 return true;
             }
             return this.__activeCurrentRelations.some(function (rel) {
-                return _this19[rel].hasUserChanges;
+                return _this20[rel].hasUserChanges;
             });
         }
     }, {
@@ -1921,17 +2084,22 @@ var Model = (_class$1 = (_temp$1 = _class2$1 = function () {
     initializer: function initializer() {
         return [];
     }
-}), _descriptor5$1 = _applyDecoratedDescriptor$1(_class$1.prototype, '__fileChanges', [mobx.observable], {
+}), _descriptor5$1 = _applyDecoratedDescriptor$1(_class$1.prototype, '__remoteValues', [mobx.observable], {
     enumerable: true,
     initializer: function initializer() {
         return {};
     }
-}), _descriptor6 = _applyDecoratedDescriptor$1(_class$1.prototype, '__fileDeletions', [mobx.observable], {
+}), _descriptor6 = _applyDecoratedDescriptor$1(_class$1.prototype, '__fileChanges', [mobx.observable], {
     enumerable: true,
     initializer: function initializer() {
         return {};
     }
-}), _descriptor7 = _applyDecoratedDescriptor$1(_class$1.prototype, '__fileExists', [mobx.observable], {
+}), _descriptor7 = _applyDecoratedDescriptor$1(_class$1.prototype, '__fileDeletions', [mobx.observable], {
+    enumerable: true,
+    initializer: function initializer() {
+        return {};
+    }
+}), _descriptor8 = _applyDecoratedDescriptor$1(_class$1.prototype, '__fileExists', [mobx.observable], {
     enumerable: true,
     initializer: function initializer() {
         return {};
